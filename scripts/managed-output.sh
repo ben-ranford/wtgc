@@ -26,18 +26,18 @@ has_valid_marker() {
   [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$marker_value" ]
 }
 
-write_marker() {
-  printf '%s\n' "$marker_value" > "$1/$marker_name"
-}
+write_marker() (
+  marker_dir="$1"
+  printf '%s\n' "$marker_value" > "$marker_dir/$marker_name"
+)
 
 resolve_managed_target() {
-  target="$1"
+  requested_target="$1"
+  target="$requested_target"
 
-  case "$target" in
-    ""|"/"|".")
-      die "refusing unsafe managed output directory: $target"
-      ;;
-  esac
+  if [ -z "$target" ] || [ "$target" = / ] || [ "$target" = . ]; then
+    die "refusing unsafe managed output directory: $target"
+  fi
 
   while :; do
     case "$target" in
@@ -48,7 +48,7 @@ resolve_managed_target() {
 
   case "$target" in
     ""|".")
-      die "refusing unsafe managed output directory: $1"
+      die "refusing unsafe managed output directory: $requested_target"
       ;;
     /*) abs_target="$target" ;;
     *) abs_target="$repo_root/$target" ;;
@@ -56,34 +56,32 @@ resolve_managed_target() {
 
   case "$abs_target/" in
     "$repo_root/"*)
+      rel_target="${abs_target#"$repo_root"/}"
       ;;
     *)
-      die "refusing managed output directory outside repository: $1"
+      die "refusing managed output directory outside repository: $requested_target"
       ;;
   esac
 
-  rel_target="${abs_target#"$repo_root"/}"
-  case "$rel_target" in
-    "$abs_target"|"")
-      die "refusing unsafe managed output directory: $1"
-      ;;
-  esac
+  if [ "$rel_target" = "$abs_target" ] || [ -z "$rel_target" ]; then
+    die "refusing unsafe managed output directory: $requested_target"
+  fi
 
   case "/$rel_target/" in
     *"/../"*|*"/./"*|*"//"*)
-      die "refusing unsafe managed output directory: $1"
+      die "refusing unsafe managed output directory: $requested_target"
+      ;;
+    *)
+      current="$repo_root"
+      remaining="$rel_target"
       ;;
   esac
 
-  current="$repo_root"
-  remaining="$rel_target"
   while :; do
     component="${remaining%%/*}"
-    case "$component" in
-      ""|"."|"..")
-        die "refusing unsafe managed output directory: $1"
-        ;;
-    esac
+    if [ -z "$component" ] || [ "$component" = . ] || [ "$component" = .. ]; then
+      die "refusing unsafe managed output directory: $requested_target"
+    fi
 
     if [ "$component" = "$remaining" ]; then
       managed_target="$current/$component"
@@ -92,10 +90,10 @@ resolve_managed_target() {
 
     next="$current/$component"
     if [ -L "$next" ]; then
-      die "refusing managed output directory through symlink: $1"
+      die "refusing managed output directory through symlink: $requested_target"
     fi
     if [ -e "$next" ] && [ ! -d "$next" ]; then
-      die "refusing managed output directory with non-directory parent: $1"
+      die "refusing managed output directory with non-directory parent: $requested_target"
     fi
     if [ ! -d "$next" ]; then
       mkdir "$next"
