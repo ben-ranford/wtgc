@@ -46,46 +46,7 @@ func TestSelectionRejectsWholeInvalidSet(t *testing.T) {
 	for _, name := range []string{"empty", "missing", "unknown", "duplicate", "alias duplicate", "ambiguous", "prunable", "dirty", "locked", "no HEAD", "scan error", "common missing", "registration missing", "not directory"} {
 		t.Run(name, func(t *testing.T) {
 			backend, opts := selectionFixture(t)
-			switch name {
-			case "empty":
-				opts.SelectedPaths[1] = ""
-			case "missing":
-				opts.SelectedPaths[1] = backend.records[3].Path
-			case "unknown":
-				opts.SelectedPaths[1] = t.TempDir()
-			case "duplicate":
-				opts.SelectedPaths[1] = opts.SelectedPaths[0]
-			case "alias duplicate":
-				alias := filepath.Join(t.TempDir(), "alias")
-				selectionSymlink(t, opts.SelectedPaths[0], alias)
-				opts.SelectedPaths[1] = alias
-			case "ambiguous":
-				backend.records = append(backend.records, backend.records[1])
-			case "prunable":
-				backend.records[1].Prunable = true
-			case "dirty":
-				backend.cleanByPath = map[string]bool{backend.records[0].Path: true}
-			case "locked":
-				backend.records[1].Locked = true
-			case "no HEAD":
-				backend.records[1].Head = ""
-			case "scan error":
-				backend.listErrs = []error{errors.New("unreadable registrations")}
-			case "not directory":
-				path := backend.records[1].Path
-				if err := os.RemoveAll(path); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte("not a worktree"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			case "registration missing":
-				if err := os.Remove(filepath.Join(backend.records[1].Path, ".git")); err != nil {
-					t.Fatal(err)
-				}
-			case "common missing":
-				backend.repositories[0].CommonDir = filepath.Join(t.TempDir(), "missing")
-			}
+			invalidateSelectionFixture(t, name, backend, &opts)
 			calls := 0
 			opts.Interactive, opts.DeleteBranch = true, true
 			opts.ConfirmSelection = func(SelectionPreview) bool { calls++; return true }
@@ -135,24 +96,8 @@ func TestSelectionPreviewAndFrozenInputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(inv.Roots, wantRoots) || !inv.GeneratedAt.Equal(now) {
-				t.Fatalf("snapshot=%+v", inv)
-			}
-			expected := 0
-			if execute {
-				expected = 2
-			}
-			if backend.removeCalls != expected || backend.pruneCalls != 0 || backend.deleteCalls != 0 {
-				t.Fatalf("mutations=%d/%d/%d", backend.removeCalls, backend.pruneCalls, backend.deleteCalls)
-			}
-			if calls != expected/2 || inv.Summary.PotentialBytes != 4096 || inv.Summary.Safe != 3 {
-				t.Fatalf("calls=%d summary=%+v", calls, inv.Summary)
-			}
-			for _, index := range []int{2, 3} {
-				if item := selectedItemByPath(t, inv, backend.records[index].Path); item.Action != model.ActionKept || item.Removed {
-					t.Fatalf("unselected=%+v", item)
-				}
-			}
+			assertFrozenSelection(t, inv, backend, wantRoots, now, execute, calls)
+
 		})
 	}
 }
@@ -173,43 +118,10 @@ func TestSelectionCancellation(t *testing.T) {
 				}
 				return stage != "declined"
 			}
-			switch stage {
-			case "before confirm":
-				cancel()
-			case "nil confirmer":
-				opts.ConfirmSelection = nil
-			case "revalidation":
-				fake.cleanHook = func(call int) {
-					if call > 3 {
-						cancel()
-					}
-				}
-			case "after remove":
-				backend.afterRemove = cancel
-			}
+			configureSelectionCancellation(stage, fake, &opts, backend, cancel)
 			inv, err := New(backend).Run(ctx, opts)
-			want := 0
-			if stage == "after remove" {
-				want = 1
-			}
-			if fake.removeCalls != want || fake.deleteCalls != 0 || fake.pruneCalls != 0 || inv.Summary.Removed != want {
-				t.Fatalf("removals=%d deletes=%d prunes=%d summary=%+v", fake.removeCalls, fake.deleteCalls, fake.pruneCalls, inv.Summary)
-			}
-			if stage == "before confirm" && confirms != 0 {
-				t.Fatal("prompted canceled operation")
-			}
-			if stage != "declined" && stage != "nil confirmer" {
-				if err == nil || !strings.Contains(strings.Join(inv.Errors, " "), "not rolled back") {
-					t.Fatalf("cancellation not reported: err=%v inv=%+v", err, inv)
-				}
-			} else if err != nil {
-				t.Fatal(err)
-			}
-			for _, item := range inv.Worktrees {
-				if !item.Removed && item.Action != model.ActionKept {
-					t.Fatalf("pending action after cancellation: %+v", item)
-				}
-			}
+			assertSelectionCancellation(t, stage, fake, inv, err, confirms)
+
 		})
 	}
 }
@@ -401,18 +313,8 @@ func TestSelectedBranchDeletionUsesPostRemovalRegistrations(t *testing.T) {
 			if !item.Removed || inv.Summary.Removed != 1 || fake.removeCalls != 1 || fake.pruneCalls != 0 {
 				t.Fatalf("inv=%+v", inv)
 			}
-			if state == "unused" {
-				if err != nil || !item.BranchDeleted || fake.deleteCalls != 1 {
-					t.Fatalf("err=%v item=%+v deletes=%d", err, item, fake.deleteCalls)
-				}
-			} else {
-				if err == nil || item.BranchDeleted || fake.deleteCalls != 0 || item.Action != model.ActionRemoved || !strings.Contains(item.Error, "branch retained") {
-					t.Fatalf("err=%v item=%+v deletes=%d", err, item, fake.deleteCalls)
-				}
-				if state == "list failure" && !strings.Contains(item.Error, "registration list unavailable") {
-					t.Fatalf("lost listing evidence: %+v", item)
-				}
-			}
+			assertBranchDeletionResult(t, state, fake, item, err)
+
 		})
 	}
 }
@@ -743,5 +645,130 @@ func assertPickedSelectionResult(t *testing.T, drift string, backend *fakeGit, i
 	}
 	if err != nil || backend.removeCalls != 2 || inv.Summary.Removed != 2 {
 		t.Fatalf("picked cleanup err=%v removes=%d inv=%+v", err, backend.removeCalls, inv)
+	}
+}
+
+func invalidateSelectionFixture(t *testing.T, name string, backend *fakeGit, opts *Options) {
+	t.Helper()
+	switch name {
+	case "empty":
+		opts.SelectedPaths[1] = ""
+	case "missing":
+		opts.SelectedPaths[1] = backend.records[3].Path
+	case "unknown":
+		opts.SelectedPaths[1] = t.TempDir()
+	case "duplicate":
+		opts.SelectedPaths[1] = opts.SelectedPaths[0]
+	case "alias duplicate":
+		alias := filepath.Join(t.TempDir(), "alias")
+		selectionSymlink(t, opts.SelectedPaths[0], alias)
+		opts.SelectedPaths[1] = alias
+	case "ambiguous":
+		backend.records = append(backend.records, backend.records[1])
+	case "prunable":
+		backend.records[1].Prunable = true
+	case "dirty":
+		backend.cleanByPath = map[string]bool{backend.records[0].Path: true}
+	case "locked":
+		backend.records[1].Locked = true
+	case "no HEAD":
+		backend.records[1].Head = ""
+	case "scan error":
+		backend.listErrs = []error{errors.New("unreadable registrations")}
+	case "not directory":
+		path := backend.records[1].Path
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("not a worktree"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	case "registration missing":
+		if err := os.Remove(filepath.Join(backend.records[1].Path, ".git")); err != nil {
+			t.Fatal(err)
+		}
+	case "common missing":
+		backend.repositories[0].CommonDir = filepath.Join(t.TempDir(), "missing")
+	}
+}
+
+func assertFrozenSelection(t *testing.T, inv model.Inventory, backend *fakeGit, wantRoots []string, now time.Time, execute bool, calls int) {
+	t.Helper()
+	if !reflect.DeepEqual(inv.Roots, wantRoots) || !inv.GeneratedAt.Equal(now) {
+		t.Fatalf("snapshot=%+v", inv)
+	}
+	expected := 0
+	if execute {
+		expected = 2
+	}
+	if backend.removeCalls != expected || backend.pruneCalls != 0 || backend.deleteCalls != 0 {
+		t.Fatalf("mutations=%d/%d/%d", backend.removeCalls, backend.pruneCalls, backend.deleteCalls)
+	}
+	if calls != expected/2 || inv.Summary.PotentialBytes != 4096 || inv.Summary.Safe != 3 {
+		t.Fatalf("calls=%d summary=%+v", calls, inv.Summary)
+	}
+	for _, index := range []int{2, 3} {
+		if item := selectedItemByPath(t, inv, backend.records[index].Path); item.Action != model.ActionKept || item.Removed {
+			t.Fatalf("unselected=%+v", item)
+		}
+	}
+}
+
+func configureSelectionCancellation(stage string, fake *fakeGit, opts *Options, backend *selectionHooks, cancel context.CancelFunc) {
+	switch stage {
+	case "before confirm":
+		cancel()
+	case "nil confirmer":
+		opts.ConfirmSelection = nil
+	case "revalidation":
+		fake.cleanHook = func(call int) {
+			if call > 3 {
+				cancel()
+			}
+		}
+	case "after remove":
+		backend.afterRemove = cancel
+	}
+}
+
+func assertSelectionCancellation(t *testing.T, stage string, fake *fakeGit, inv model.Inventory, err error, confirms int) {
+	t.Helper()
+	want := 0
+	if stage == "after remove" {
+		want = 1
+	}
+	if fake.removeCalls != want || fake.deleteCalls != 0 || fake.pruneCalls != 0 || inv.Summary.Removed != want {
+		t.Fatalf("removals=%d deletes=%d prunes=%d summary=%+v", fake.removeCalls, fake.deleteCalls, fake.pruneCalls, inv.Summary)
+	}
+	if stage == "before confirm" && confirms != 0 {
+		t.Fatal("prompted canceled operation")
+	}
+	if stage != "declined" && stage != "nil confirmer" {
+		if err == nil || !strings.Contains(strings.Join(inv.Errors, " "), "not rolled back") {
+			t.Fatalf("cancellation not reported: err=%v inv=%+v", err, inv)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range inv.Worktrees {
+		if !item.Removed && item.Action != model.ActionKept {
+			t.Fatalf("pending action after cancellation: %+v", item)
+		}
+	}
+}
+
+func assertBranchDeletionResult(t *testing.T, state string, fake *fakeGit, item model.Worktree, err error) {
+	t.Helper()
+	if state == "unused" {
+		if err != nil || !item.BranchDeleted || fake.deleteCalls != 1 {
+			t.Fatalf("err=%v item=%+v deletes=%d", err, item, fake.deleteCalls)
+		}
+	} else {
+		if err == nil || item.BranchDeleted || fake.deleteCalls != 0 || item.Action != model.ActionRemoved || !strings.Contains(item.Error, "branch retained") {
+			t.Fatalf("err=%v item=%+v deletes=%d", err, item, fake.deleteCalls)
+		}
+		if state == "list failure" && !strings.Contains(item.Error, "registration list unavailable") {
+			t.Fatalf("lost listing evidence: %+v", item)
+		}
 	}
 }

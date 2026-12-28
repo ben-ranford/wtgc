@@ -47,7 +47,7 @@ Tool versions are pinned in `Makefile`:
 
 - `golangci-lint`: `v2.9.0`
 - `gosec`: `v2.22.11`
-- Go toolchain target: `go1.26.6`
+- Go toolchain target: `go1.26.12`
 - Coverage floors: `.ci/coverage-ratchet.json`; safety and failure-path tests keep the checked-in total and package ratchets enforced.
 - `GOSEC_FLAGS`: currently excludes `G204` because wtgc intentionally shells
   out to Git through argument-vector subprocess calls. Source changes to the

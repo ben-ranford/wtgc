@@ -162,16 +162,14 @@ async function clearQueueStatusComment(github, owner, repo, number) {
 }
 
 async function reconcileIneligibleQueuePulls(github, owner, repo, pulls, queueLabel, defaultBranch) {
-  for (const pull of pulls) {
-    if (hasLabel(pull, queueLabel) && pull.base?.ref === defaultBranch) {
-      continue;
-    }
-    if (!await hasQueueStatusComment(github, owner, repo, pull.number)) {
-      continue;
-    }
+  const ineligiblePulls = pulls.filter((pull) => !hasLabel(pull, queueLabel) || pull.base?.ref !== defaultBranch);
+  // Preserve mutation order and stop reconciling if a request fails.
+  await ineligiblePulls.reduce(async (previous, pull) => {
+    await previous;
+    if (!await hasQueueStatusComment(github, owner, repo, pull.number)) return;
     await disableAutoMerge(github, owner, repo, pull.number);
     await clearQueueStatusComment(github, owner, repo, pull.number);
-  }
+  }, Promise.resolve());
 }
 
 async function disableAutoMerge(github, owner, repo, number) {
@@ -361,111 +359,60 @@ function isQueueAppLeaderAutoMergeEvent({ context, eventPull, leader, queueAppSl
   );
 }
 
-async function runController({
-  github,
-  context,
-  core,
-  queueAppSlug = process.env.QUEUE_APP_SLUG,
-}) {
-  const queueLabel = process.env.QUEUE_LABEL || DEFAULT_QUEUE_LABEL;
-  const { owner, repo } = context.repo;
-  await ensureQueueLabel(github, owner, repo, queueLabel);
-
-  const { data: repository } = await github.rest.repos.get({ owner, repo });
-  const defaultBranch = repository.default_branch;
-  const eventPull = context.payload.pull_request;
-  await reconcileEventPull({
-    github,
-    context,
-    owner,
-    repo,
-    queueLabel,
-    defaultBranch,
-    eventPull,
-  });
-
-  const pulls = await github.paginate(github.rest.pulls.list, {
-    owner,
-    repo,
-    state: 'open',
-    sort: 'created',
-    direction: 'asc',
-    per_page: 100,
-  });
-  await reconcileIneligibleQueuePulls(github, owner, repo, pulls, queueLabel, defaultBranch);
-  const queued = sortQueuedPulls(pulls.filter(
-    (pull) => hasLabel(pull, queueLabel) && pull.base?.ref === defaultBranch,
-  ));
-  if (queued.length === 0) {
-    core.notice(`No open ${defaultBranch} pull requests carry the ${queueLabel} label.`);
-    return;
-  }
-
-  const oldestQueued = queued[0];
-  if (isQueueAppLeaderAutoMergeEvent({ context, eventPull, leader: oldestQueued, queueAppSlug })) {
-    core.notice(`Ignoring the queue App's auto-merge event for leader #${oldestQueued.number}.`);
-    return;
-  }
-  const { data: branch } = await github.rest.repos.getBranch({
-    owner,
-    repo,
-    branch: defaultBranch,
-  });
-  const conflictedPullNumbers = new Set();
-  let leader;
+// Candidates are processed in order. Advance only after a rebase conflict;
+// draft or manually rebase-required candidates continue to block the queue.
+async function selectQueueLeader({ github, owner, repo, queued, index, branch, repository, defaultBranch, conflictedPullNumbers }) {
+  const candidate = queued[index];
+  if (!candidate) return {};
   let update;
-  for (const candidate of queued) {
-    await disableAutoMerge(github, owner, repo, candidate.number);
-    if (candidate.draft) {
-      await syncStatusComment(
-        github,
-        owner,
-        repo,
-        candidate.number,
-        `## Queue status\n\nQueue paused: the next queued pull request is still a draft.`,
-      );
-      return;
-    }
-    try {
-      update = await rebaseOntoDefault(github, candidate, branch.commit.sha, {
-        canUpdateBranch: candidate.head.repo?.full_name === repository.full_name,
-      });
-    } catch (error) {
-      await syncStatusComment(
-        github,
-        owner,
-        repo,
-        candidate.number,
-        `## Queue status\n\nQueue paused: GitHub could not rebase this pull request onto \`${defaultBranch}\`. Resolve the conflict and push the branch to retry.\n\n\`${safeError(error)}\``,
-      );
-      if (!isRebaseConflict(error)) {
-        throw error;
-      }
-      conflictedPullNumbers.add(candidate.number);
-      continue;
-    }
-    if (update.needsManualRebase) {
-      await syncStatusComment(
-        github,
-        owner,
-        repo,
-        candidate.number,
-        `## Queue status\n\nQueue paused: this fork branch does not contain current \`${defaultBranch}\`, and the repository-scoped queue App cannot update it. Rebase the fork branch manually; the queue will retry after the push.`,
-      );
-      return;
-    }
-    leader = candidate;
-    break;
+  await disableAutoMerge(github, owner, repo, candidate.number);
+  if (candidate.draft) {
+    await syncStatusComment(
+      github,
+      owner,
+      repo,
+      candidate.number,
+      `## Queue status\n\nQueue paused: the next queued pull request is still a draft.`,
+    );
+    return {};
   }
-  if (!leader) {
-    return;
+  try {
+    update = await rebaseOntoDefault(github, candidate, branch.commit.sha, {
+      canUpdateBranch: candidate.head.repo?.full_name === repository.full_name,
+    });
+  } catch (error) {
+    await syncStatusComment(
+      github,
+      owner,
+      repo,
+      candidate.number,
+      `## Queue status\n\nQueue paused: GitHub could not rebase this pull request onto \`${defaultBranch}\`. Resolve the conflict and push the branch to retry.\n\n\`${safeError(error)}\``,
+    );
+    if (!isRebaseConflict(error)) {
+      throw error;
+    }
+    conflictedPullNumbers.add(candidate.number);
+    return selectQueueLeader({ github, owner, repo, queued, index: index + 1, branch, repository, defaultBranch, conflictedPullNumbers });
   }
+  if (update.needsManualRebase) {
+    await syncStatusComment(
+      github,
+      owner,
+      repo,
+      candidate.number,
+      `## Queue status\n\nQueue paused: this fork branch does not contain current \`${defaultBranch}\`, and the repository-scoped queue App cannot update it. Rebase the fork branch manually; the queue will retry after the push.`,
+    );
+    return {};
+  }
+  return { leader: candidate, update };
+}
 
+async function reconcileFollowers({ github, owner, repo, queued, leader, conflictedPullNumbers, context, eventPull }) {
   const eventQueueEntry = eventPull && queued.find((pull) => pull.number === eventPull.number);
-  for (const follower of queued) {
-    if (follower.number === leader.number || conflictedPullNumbers.has(follower.number)) {
-      continue;
-    }
+  const followers = queued.filter((pull) => pull.number !== leader.number && !conflictedPullNumbers.has(pull.number));
+  // Keep the same serialized status updates and failure boundary as candidate processing.
+  await followers.reduce(async (previous, follower) => {
+    await previous;
     await disableAutoMerge(github, owner, repo, follower.number);
     await syncStatusComment(
       github,
@@ -478,8 +425,10 @@ async function runController({
           eventQueueEntry?.number === follower.number && context.payload.action === 'labeled',
       },
     );
-  }
+  }, Promise.resolve());
+}
 
+async function advanceQueueLeader({ github, owner, repo, defaultBranch, branch, leader, update, queueLabel, conflictedPullNumbers }) {
   try {
     const { data: latestBranch } = await github.rest.repos.getBranch({
       owner,
@@ -534,6 +483,67 @@ async function runController({
     );
     throw error;
   }
+}
+
+async function runController({
+  github,
+  context,
+  core,
+  queueAppSlug = process.env.QUEUE_APP_SLUG,
+}) {
+  const queueLabel = process.env.QUEUE_LABEL || DEFAULT_QUEUE_LABEL;
+  const { owner, repo } = context.repo;
+  await ensureQueueLabel(github, owner, repo, queueLabel);
+
+  const { data: repository } = await github.rest.repos.get({ owner, repo });
+  const defaultBranch = repository.default_branch;
+  const eventPull = context.payload.pull_request;
+  await reconcileEventPull({
+    github,
+    context,
+    owner,
+    repo,
+    queueLabel,
+    defaultBranch,
+    eventPull,
+  });
+
+  const pulls = await github.paginate(github.rest.pulls.list, {
+    owner,
+    repo,
+    state: 'open',
+    sort: 'created',
+    direction: 'asc',
+    per_page: 100,
+  });
+  await reconcileIneligibleQueuePulls(github, owner, repo, pulls, queueLabel, defaultBranch);
+  const queued = sortQueuedPulls(pulls.filter(
+    (pull) => hasLabel(pull, queueLabel) && pull.base?.ref === defaultBranch,
+  ));
+  if (queued.length === 0) {
+    core.notice(`No open ${defaultBranch} pull requests carry the ${queueLabel} label.`);
+    return;
+  }
+
+  const oldestQueued = queued[0];
+  if (isQueueAppLeaderAutoMergeEvent({ context, eventPull, leader: oldestQueued, queueAppSlug })) {
+    core.notice(`Ignoring the queue App's auto-merge event for leader #${oldestQueued.number}.`);
+    return;
+  }
+  const { data: branch } = await github.rest.repos.getBranch({
+    owner,
+    repo,
+    branch: defaultBranch,
+  });
+  const conflictedPullNumbers = new Set();
+  const { leader, update } = await selectQueueLeader({
+    github, owner, repo, queued, index: 0, branch, repository, defaultBranch, conflictedPullNumbers,
+  });
+  if (!leader) return;
+
+  await reconcileFollowers({ github, owner, repo, queued, leader, conflictedPullNumbers, context, eventPull });
+
+  await advanceQueueLeader({ github, owner, repo, defaultBranch, branch, leader, update, queueLabel, conflictedPullNumbers });
 }
 
 module.exports = runController;

@@ -165,22 +165,24 @@ func TestRunMainDiffDoesNotConstructGitOrReadTimeout(t *testing.T) {
 	}
 }
 
+type flagOutputCase struct {
+	name              string
+	args              []string
+	stdin             string
+	wantUsage         bool
+	wantJSON          bool
+	wantDryRun        bool
+	wantRoot          string
+	wantClass         model.Classification
+	wantAction        model.Action
+	wantRemoved       bool
+	wantBranchDeleted bool
+	wantStderr        string
+}
+
 func TestRunFlagOutputContracts(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name              string
-		args              []string
-		stdin             string
-		wantUsage         bool
-		wantJSON          bool
-		wantDryRun        bool
-		wantRoot          string
-		wantClass         model.Classification
-		wantAction        model.Action
-		wantRemoved       bool
-		wantBranchDeleted bool
-		wantStderr        string
-	}{
+	tests := []flagOutputCase{
 		{name: "no args", wantUsage: true},
 		{name: "dry run", args: []string{"clean", "--dry-run", "--json"}, wantJSON: true, wantDryRun: true, wantRoot: ".", wantClass: model.SafeToRemove, wantAction: model.ActionWouldRemove},
 		{name: "yes", args: []string{"clean", "--yes", "--json"}, wantJSON: true, wantRoot: ".", wantClass: model.SafeToRemove, wantAction: model.ActionRemoved, wantRemoved: true},
@@ -192,60 +194,70 @@ func TestRunFlagOutputContracts(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			var backend app.Git
-			if len(test.args) > 0 {
-				backend = newMainFakeGit(mainRecord("main"), mainRemovableRecord("feature"))
-			}
-
-			code := run(context.Background(), test.args, processIO{stdin: strings.NewReader(test.stdin), stdout: &stdout, stderr: &stderr}, mainCommandDependencies(backend, func() (string, error) { return "/repo", nil }))
-			if code != 0 {
-				t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
-			}
-			if test.wantUsage {
-				if !strings.Contains(stdout.String(), "Usage:") {
-					t.Fatalf("stdout = %q, want usage", stdout.String())
-				}
-			} else if test.wantJSON {
-				var inventory struct {
-					SchemaVersion string           `json:"schema_version"`
-					DryRun        bool             `json:"dry_run"`
-					Roots         []string         `json:"roots"`
-					Worktrees     []model.Worktree `json:"worktrees"`
-				}
-				if err := json.Unmarshal(stdout.Bytes(), &inventory); err != nil {
-					t.Fatalf("JSON output: %v\n%s", err, stdout.String())
-				}
-				if inventory.SchemaVersion == "" {
-					t.Fatal("schema_version is empty")
-				}
-				if inventory.DryRun != test.wantDryRun {
-					t.Fatalf("dry_run = %t, want %t", inventory.DryRun, test.wantDryRun)
-				}
-				if len(inventory.Roots) != 1 || inventory.Roots[0] != test.wantRoot {
-					t.Fatalf("roots = %v, want [%q]", inventory.Roots, test.wantRoot)
-				}
-				var item model.Worktree
-				for _, candidate := range inventory.Worktrees {
-					if candidate.Path == "/worktree" {
-						item = candidate
-						break
-					}
-				}
-				if item.Path == "" {
-					t.Fatalf("JSON output omitted removable worktree: %s", stdout.String())
-				}
-				if item.Classification != test.wantClass || item.Action != test.wantAction || item.Removed != test.wantRemoved || item.BranchDeleted != test.wantBranchDeleted {
-					t.Fatalf("worktree = %+v, want classification=%q action=%q removed=%t branch-deleted=%t", item, test.wantClass, test.wantAction, test.wantRemoved, test.wantBranchDeleted)
-				}
-			}
-			if test.wantStderr == "" && stderr.Len() != 0 {
-				t.Fatalf("stderr = %q, want empty", stderr.String())
-			}
-			if test.wantStderr != "" && !strings.Contains(stderr.String(), test.wantStderr) {
-				t.Fatalf("stderr = %q, want %q", stderr.String(), test.wantStderr)
-			}
+			checkRunFlagOutput(t, test)
 		})
+	}
+}
+
+func checkRunFlagOutput(t *testing.T, test flagOutputCase) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	var backend app.Git
+	if len(test.args) > 0 {
+		backend = newMainFakeGit(mainRecord("main"), mainRemovableRecord("feature"))
+	}
+
+	code := run(context.Background(), test.args, processIO{stdin: strings.NewReader(test.stdin), stdout: &stdout, stderr: &stderr}, mainCommandDependencies(backend, func() (string, error) { return "/repo", nil }))
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
+	}
+	if test.wantUsage {
+		if !strings.Contains(stdout.String(), "Usage:") {
+			t.Fatalf("stdout = %q, want usage", stdout.String())
+		}
+	} else if test.wantJSON {
+		assertFlagJSONOutput(t, test, &stdout)
+	}
+	if test.wantStderr == "" && stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if test.wantStderr != "" && !strings.Contains(stderr.String(), test.wantStderr) {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), test.wantStderr)
+	}
+}
+
+func assertFlagJSONOutput(t *testing.T, test flagOutputCase, stdout *bytes.Buffer) {
+	t.Helper()
+	var inventory struct {
+		SchemaVersion string           `json:"schema_version"`
+		DryRun        bool             `json:"dry_run"`
+		Roots         []string         `json:"roots"`
+		Worktrees     []model.Worktree `json:"worktrees"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &inventory); err != nil {
+		t.Fatalf("JSON output: %v\n%s", err, stdout.String())
+	}
+	if inventory.SchemaVersion == "" {
+		t.Fatal("schema_version is empty")
+	}
+	if inventory.DryRun != test.wantDryRun {
+		t.Fatalf("dry_run = %t, want %t", inventory.DryRun, test.wantDryRun)
+	}
+	if len(inventory.Roots) != 1 || inventory.Roots[0] != test.wantRoot {
+		t.Fatalf("roots = %v, want [%q]", inventory.Roots, test.wantRoot)
+	}
+	var item model.Worktree
+	for _, candidate := range inventory.Worktrees {
+		if candidate.Path == "/worktree" {
+			item = candidate
+			break
+		}
+	}
+	if item.Path == "" {
+		t.Fatalf("JSON output omitted removable worktree: %s", stdout.String())
+	}
+	if item.Classification != test.wantClass || item.Action != test.wantAction || item.Removed != test.wantRemoved || item.BranchDeleted != test.wantBranchDeleted {
+		t.Fatalf("worktree = %+v, want classification=%q action=%q removed=%t branch-deleted=%t", item, test.wantClass, test.wantAction, test.wantRemoved, test.wantBranchDeleted)
 	}
 }
 
@@ -297,6 +309,31 @@ func TestRunWritesJSONReportFromInjectedBackend(t *testing.T) {
 	}
 }
 
+type reviewOutputContract struct {
+	ReviewSchemaVersion string                  `json:"review_schema_version"`
+	Inventory           reviewInventoryContract `json:"inventory"`
+	View                reviewViewContract      `json:"view"`
+}
+
+type reviewInventoryContract struct {
+	SchemaVersion string   `json:"schema_version"`
+	Errors        []string `json:"errors"`
+}
+
+type reviewViewContract struct {
+	Totals reviewTotalsContract `json:"totals"`
+}
+
+type reviewTotalsContract struct {
+	Full     reviewCountContract `json:"full"`
+	Visible  reviewCountContract `json:"visible"`
+	Selected reviewCountContract `json:"selected"`
+}
+
+type reviewCountContract struct {
+	Count int `json:"count"`
+}
+
 func TestRunReviewIsReadOnlyAndWritesSeparateDocument(t *testing.T) {
 	root := t.TempDir()
 	worktree := filepath.Join(root, "worktree")
@@ -318,25 +355,7 @@ func TestRunReviewIsReadOnlyAndWritesSeparateDocument(t *testing.T) {
 	if backend.removes != 0 || backend.prunes != 0 || backend.deletes != 0 {
 		t.Fatalf("review mutated repository: %+v", backend)
 	}
-	var document struct {
-		ReviewSchemaVersion string `json:"review_schema_version"`
-		Inventory           struct {
-			SchemaVersion string `json:"schema_version"`
-		} `json:"inventory"`
-		View struct {
-			Totals struct {
-				Full struct {
-					Count int `json:"count"`
-				} `json:"full"`
-				Visible struct {
-					Count int `json:"count"`
-				} `json:"visible"`
-				Selected struct {
-					Count int `json:"count"`
-				} `json:"selected"`
-			} `json:"totals"`
-		} `json:"view"`
-	}
+	var document reviewOutputContract
 	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
 		t.Fatalf("review JSON: %v\n%s", err, stdout.String())
 	}
@@ -571,14 +590,7 @@ func TestRunReviewNormalizesRelativeAndSymlinkPaths(t *testing.T) {
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
-	var document struct {
-		View struct {
-			Totals struct {
-				Visible  struct{ Count int } `json:"visible"`
-				Selected struct{ Count int } `json:"selected"`
-			} `json:"totals"`
-		} `json:"view"`
-	}
+	var document reviewOutputContract
 	if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
 		t.Fatal(err)
 	}
@@ -642,14 +654,7 @@ func TestRunReviewPreservesPartialScanWhenSelectionsAreMissing(t *testing.T) {
 			if test.wantSelectionError != strings.Contains(stderr.String(), "unknown advisory selection") {
 				t.Fatalf("selection diagnostic=%q", stderr.String())
 			}
-			var document struct {
-				Inventory struct{ Errors []string } `json:"inventory"`
-				View      struct {
-					Totals struct {
-						Selected struct{ Count int } `json:"selected"`
-					} `json:"totals"`
-				} `json:"view"`
-			}
+			var document reviewOutputContract
 			if err := json.Unmarshal(stdout.Bytes(), &document); err != nil {
 				t.Fatalf("partial review JSON: %v\n%s", err, stdout.String())
 			}
@@ -775,20 +780,20 @@ func TestReviewOptionsForInventoryKeepsUnresolvedErrorRowsVisible(t *testing.T) 
 
 func TestRunReviewRejectsAmbiguousCanonicalSelection(t *testing.T) {
 	root := t.TempDir()
-	real := filepath.Join(root, "real")
-	if err := os.Mkdir(real, 0o755); err != nil {
+	actual := filepath.Join(root, "real")
+	if err := os.Mkdir(actual, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	alias := filepath.Join(root, "alias")
-	if err := os.Symlink(real, alias); err != nil {
+	if err := os.Symlink(actual, alias); err != nil {
 		t.Fatal(err)
 	}
 	backend := newMainFakeGit(
-		model.RegisteredWorktree{Path: real, Branch: "one", Head: "one"},
+		model.RegisteredWorktree{Path: actual, Branch: "one", Head: "one"},
 		model.RegisteredWorktree{Path: alias, Branch: "two", Head: "two"},
 	)
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"review", "--select", real}, processIO{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr}, mainCommandDependencies(backend, func() (string, error) { return root, nil }))
+	code := run(context.Background(), []string{"review", "--select", actual}, processIO{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr}, mainCommandDependencies(backend, func() (string, error) { return root, nil }))
 	if code != 2 || !strings.Contains(stderr.String(), "ambiguous review path") {
 		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}

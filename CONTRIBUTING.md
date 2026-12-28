@@ -4,7 +4,7 @@
 
 Requirements:
 
-- Go `1.26.6` or newer
+- Go `1.26.12` or newer
 - Git `2.36+`
 - `make`
 

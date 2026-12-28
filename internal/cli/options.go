@@ -102,11 +102,14 @@ func Parse(args []string) (Options, error) {
 		return opts, nil
 	}
 
-	if len(args) > 0 && (args[0] == CommandClean || args[0] == CommandReview || args[0] == CommandExplain || args[0] == CommandDiff) {
+	switch args[0] {
+	case CommandClean, CommandReview, CommandExplain, CommandDiff:
 		opts.Command = args[0]
 		args = args[1:]
-	} else if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		return Options{}, &UsageError{Message: fmt.Sprintf("unknown command %q", args[0])}
+	default:
+		if !strings.HasPrefix(args[0], "-") {
+			return Options{}, &UsageError{Message: fmt.Sprintf("unknown command %q", args[0])}
+		}
 	}
 	diffArgs := args
 	if opts.Command == CommandDiff {
@@ -150,93 +153,26 @@ func Parse(args []string) (Options, error) {
 	if err := fs.Parse(args); err != nil {
 		return Options{}, &UsageError{Message: err.Error()}
 	}
-	if opts.Pick {
-		if err := validatePickFlags(&opts, fs, selectedPaths); err != nil {
-			return Options{}, err
-		}
-	}
-	if opts.Command == CommandReview || opts.Command == CommandExplain {
-		if err := validateReadOnlyFlags(opts.Command, fs, dryRun); err != nil {
-			return Options{}, err
-		}
-		opts.DryRun = true
+	if err := validateCommandFlags(&opts, fs, selectedPaths, dryRun); err != nil {
+		return Options{}, err
 	}
 
 	if opts.Help || opts.Version {
 		return opts, nil
 	}
 	if opts.Command == CommandDiff {
-		if err := validateDiffArgumentBoundary(diffArgs); err != nil {
-			return Options{}, err
-		}
-		if err := validateDiffFlags(fs); err != nil {
-			return Options{}, err
-		}
-		if len(fs.Args()) != 2 {
-			return Options{}, &UsageError{Message: "diff requires exactly BEFORE and AFTER inventory files"}
-		}
-		for _, path := range fs.Args() {
-			if path == "" {
-				return Options{}, &UsageError{Message: "diff paths cannot be empty"}
-			}
-		}
-		opts.BeforePath, opts.AfterPath = fs.Arg(0), fs.Arg(1)
-		return opts, nil
+		return parseDiffOptions(opts, fs, diffArgs)
 	}
 
-	positionals := fs.Args()
-	if opts.Command == CommandExplain {
-		if len(positionals) != 1 || positionals[0] == "" || strings.HasPrefix(positionals[0], "-") {
-			return Options{}, &UsageError{Message: "explain requires exactly one worktree path"}
-		}
-		opts.ExplainPath = positionals[0]
-		positionals = nil
-	}
-	for _, root := range positionals {
-		if strings.HasPrefix(root, "-") {
-			return Options{}, &UsageError{Message: fmt.Sprintf("unknown argument %q", root)}
-		}
-		if root == "" {
-			return Options{}, &UsageError{Message: "root cannot be empty"}
-		}
-		roots = append(roots, root)
+	if err := parseRootArguments(&opts, fs.Args(), &roots); err != nil {
+		return Options{}, err
 	}
 
-	if opts.Command != CommandReview && opts.Command != CommandExplain {
-		if err := validateExecutionMode(&opts, dryRun); err != nil {
-			return Options{}, err
-		}
+	if err := validateScanOptions(&opts, dryRun); err != nil {
+		return Options{}, err
 	}
-	if opts.Provider != "" && opts.Provider != "github" {
-		return Options{}, &UsageError{Message: "--provider must be github"}
-	}
-	if opts.ProviderRemote != "" && opts.Provider == "" {
-		return Options{}, &UsageError{Message: "--provider-remote requires --provider github"}
-	}
-	if opts.Retention < 0 {
-		return Options{}, &UsageError{Message: "--retention must not be negative"}
-	}
-	if opts.CacheThreshold < 0 {
-		return Options{}, &UsageError{Message: "--cache-threshold must not be negative"}
-	}
-	if opts.Command == CommandReview {
-		if opts.GroupBy != "none" && opts.GroupBy != "repository" && opts.GroupBy != "classification" {
-			return Options{}, &UsageError{Message: "--group-by must be none, repository, or classification"}
-		}
-		if opts.SortBy != "path" && opts.SortBy != "size" {
-			return Options{}, &UsageError{Message: "--sort-by must be path or size"}
-		}
-		for _, classification := range classifications {
-			if !isReviewClassification(classification) {
-				return Options{}, &UsageError{Message: fmt.Sprintf("unknown review classification %q", classification)}
-			}
-		}
-		if reclaimTarget.set && len(selectedPaths) > 0 {
-			return Options{}, &UsageError{Message: "--reclaim-target cannot be combined with --select"}
-		}
-	}
-	if opts.Command == CommandExplain && len(selectedPaths) > 0 {
-		return Options{}, &UsageError{Message: "explain does not accept --select"}
+	if err := validateSelectionOptions(opts, classifications, selectedPaths, reclaimTarget); err != nil {
+		return Options{}, err
 	}
 
 	if len(roots) == 0 {
@@ -251,6 +187,113 @@ func Parse(args []string) (Options, error) {
 	opts.HasReclaimTarget = reclaimTarget.set
 
 	return opts, nil
+}
+
+func validateCommandFlags(opts *Options, fs *flag.FlagSet, selectedPaths stringList, dryRun boolOption) error {
+	if opts.Pick {
+		if err := validatePickFlags(opts, fs, selectedPaths); err != nil {
+			return err
+		}
+	}
+	if opts.Command == CommandReview || opts.Command == CommandExplain {
+		if err := validateReadOnlyFlags(opts.Command, fs, dryRun); err != nil {
+			return err
+		}
+		opts.DryRun = true
+	}
+
+	return nil
+}
+
+func parseDiffOptions(opts Options, fs *flag.FlagSet, diffArgs []string) (Options, error) {
+	if err := validateDiffArgumentBoundary(diffArgs); err != nil {
+		return Options{}, err
+	}
+	if err := validateDiffFlags(fs); err != nil {
+		return Options{}, err
+	}
+	if len(fs.Args()) != 2 {
+		return Options{}, &UsageError{Message: "diff requires exactly BEFORE and AFTER inventory files"}
+	}
+	for _, path := range fs.Args() {
+		if path == "" {
+			return Options{}, &UsageError{Message: "diff paths cannot be empty"}
+		}
+	}
+	opts.BeforePath, opts.AfterPath = fs.Arg(0), fs.Arg(1)
+	return opts, nil
+}
+
+func parseRootArguments(opts *Options, positionals []string, roots *stringList) error {
+	if opts.Command == CommandExplain {
+		if len(positionals) != 1 || positionals[0] == "" || strings.HasPrefix(positionals[0], "-") {
+			return &UsageError{Message: "explain requires exactly one worktree path"}
+		}
+		opts.ExplainPath = positionals[0]
+		positionals = nil
+	}
+	for _, root := range positionals {
+		if strings.HasPrefix(root, "-") {
+			return &UsageError{Message: fmt.Sprintf("unknown argument %q", root)}
+		}
+		if root == "" {
+			return &UsageError{Message: "root cannot be empty"}
+		}
+		*roots = append(*roots, root)
+	}
+
+	return nil
+}
+
+func validateScanOptions(opts *Options, dryRun boolOption) error {
+	if opts.Command != CommandReview && opts.Command != CommandExplain {
+		if err := validateExecutionMode(opts, dryRun); err != nil {
+			return err
+		}
+	}
+	if opts.Provider != "" && opts.Provider != "github" {
+		return &UsageError{Message: "--provider must be github"}
+	}
+	if opts.ProviderRemote != "" && opts.Provider == "" {
+		return &UsageError{Message: "--provider-remote requires --provider github"}
+	}
+	if opts.Retention < 0 {
+		return &UsageError{Message: "--retention must not be negative"}
+	}
+	if opts.CacheThreshold < 0 {
+		return &UsageError{Message: "--cache-threshold must not be negative"}
+	}
+
+	return nil
+}
+
+func validateSelectionOptions(opts Options, classifications, selectedPaths stringList, reclaimTarget reclaimTargetOption) error {
+	if opts.Command == CommandReview {
+		return validateReviewOptions(opts, classifications, selectedPaths, reclaimTarget)
+	}
+	if opts.Command == CommandExplain && len(selectedPaths) > 0 {
+		return &UsageError{Message: "explain does not accept --select"}
+	}
+
+	return nil
+}
+
+func validateReviewOptions(opts Options, classifications, selectedPaths stringList, reclaimTarget reclaimTargetOption) error {
+	if opts.GroupBy != "none" && opts.GroupBy != "repository" && opts.GroupBy != "classification" {
+		return &UsageError{Message: "--group-by must be none, repository, or classification"}
+	}
+	if opts.SortBy != "path" && opts.SortBy != "size" {
+		return &UsageError{Message: "--sort-by must be path or size"}
+	}
+	for _, classification := range classifications {
+		if !isReviewClassification(classification) {
+			return &UsageError{Message: fmt.Sprintf("unknown review classification %q", classification)}
+		}
+	}
+	if reclaimTarget.set && len(selectedPaths) > 0 {
+		return &UsageError{Message: "--reclaim-target cannot be combined with --select"}
+	}
+	return nil
 }
 
 func validateDiffFlags(fs *flag.FlagSet) error {

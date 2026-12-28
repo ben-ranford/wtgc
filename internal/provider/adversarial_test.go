@@ -75,13 +75,13 @@ func TestGitHubCancellationThenFreshRetryWithSameClient(t *testing.T) {
 
 func rewriteGitHubTo(endpoint *url.URL) http.RoundTripper {
 	return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-		copy := request.Clone(request.Context())
-		copy.URL = new(url.URL)
-		*copy.URL = *request.URL
-		copy.URL.Scheme = endpoint.Scheme
-		copy.URL.Host = endpoint.Host
-		copy.Host = ""
-		return http.DefaultTransport.RoundTrip(copy)
+		forwarded := request.Clone(request.Context())
+		forwarded.URL = new(url.URL)
+		*forwarded.URL = *request.URL
+		forwarded.URL.Scheme = endpoint.Scheme
+		forwarded.URL.Host = endpoint.Host
+		forwarded.Host = ""
+		return http.DefaultTransport.RoundTrip(forwarded)
 	})
 }
 

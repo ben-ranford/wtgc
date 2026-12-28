@@ -37,6 +37,8 @@ if (!checkout.includes('persist-credentials: false')) throw new Error('trusted c
 if (checkout.includes('allow-unsafe-pr-checkout: true') || checkout.includes('github.event.pull_request.head') || checkout.includes('github.event.pull_request.merge')) throw new Error('trusted checkout must not select PR-controlled source');
 if (!workflow.includes("require('${{ github.workspace }}/scripts/suppression-accountability.js')")) throw new Error('workflow must load the static accountability handler');
 const release = fs.readFileSync(path.join(scriptDirectory, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+const publishStep = namedWorkflowBlock(release, 'Publish GitHub release with GitHub CLI');
+if (!publishStep.includes('RELEASE_TAG: ${{ inputs.tag_name }}') || !publishStep.includes('publish-release-assets.sh "$RELEASE_TAG" dist/release')) throw new Error('publish step must use a quoted, environment-provided release tag');
 const ci = fs.readFileSync(path.join(scriptDirectory, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
 const releasePlease = fs.readFileSync(path.join(scriptDirectory, '..', '.github', 'workflows', 'release-please.yml'), 'utf8');
 const qualityArtifacts = namedWorkflowBlock(ci, 'Upload quality-gate artifacts');
@@ -98,6 +100,26 @@ async function expectReject(action, message) {
   throw new Error(`expected failure containing ${message}`);
 }
 
+async function assertTrackingSequence() {
+  const files = ['fixture.go', 'second.go', 'third.go'].map((filename) => ({ filename, patch, changes: 1 }));
+  const suppression = manifest.suppressions[0];
+  const entry = (filename) => ({ ...suppression, location: `${filename}:1` });
+  const content = (suppressions) => ({ encoding: 'base64', content: Buffer.from(JSON.stringify({ suppressions })).toString('base64') });
+
+  const tracking = mock({ files, content: content([suppression, entry('second.go'), entry('third.go')]) });
+  await trackSuppressions(tracking.github, context);
+  const operations = tracking.calls.map(([name]) => name);
+  if (operations.join(',') !== 'get,updateComment,get,createComment,get,createComment') {
+    throw new Error(`tracking changed issue comments out of order: ${operations}`);
+  }
+
+  const missing = mock({ files, content: content([suppression, entry('third.go')]) });
+  await expectReject(() => trackSuppressions(missing.github, context), 'missing accountability manifest entry for second.go:1');
+  if (missing.calls.map(([name]) => name).join(',') !== 'get,updateComment') {
+    throw new Error('tracking continued writing issue comments after a missing entry');
+  }
+}
+
 async function main() {
   const linked = mock();
   await trackSuppressions(linked.github, context);
@@ -109,6 +131,7 @@ async function main() {
   if (missingLink.calls.filter(([name]) => name === 'update').length !== 1 || missingLink.calls.some(([name]) => name === 'create')) throw new Error('existing unlinked issue was not updated idempotently');
   const invalidIssue = mock({ content: { encoding: 'base64', content: Buffer.from(JSON.stringify({ suppressions: [{ ...manifest.suppressions[0], issue: 'https://github.com/other/repo/issues/7' }] })).toString('base64') } });
   await expectReject(() => trackSuppressions(invalidIssue.github, context), 'must belong to this repository');
+  await assertTrackingSequence();
   process.stdout.write('suppression accountability workflow tests passed\n');
 }
 

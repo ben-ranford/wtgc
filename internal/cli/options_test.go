@@ -398,3 +398,19 @@ func TestParseRejectsDashPrefixedPositionalArgument(t *testing.T) {
 		t.Fatalf("post -- value err=%v", err)
 	}
 }
+
+func TestParseValidationOrder(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"review", "--yes", "--provider", "unsupported"}, "review is read-only"},
+		{[]string{"clean", "--yes", "--interactive", "--provider", "unsupported"}, "mutually exclusive"},
+		{[]string{"review", "--provider", "unsupported", "--group-by", "invalid"}, "--provider must be github"},
+		{[]string{"review", "--group-by", "invalid", "--sort-by", "invalid"}, "--group-by must be"},
+	} {
+		if _, err := Parse(test.args); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("Parse(%v) error=%v, want %q", test.args, err, test.want)
+		}
+	}
+}

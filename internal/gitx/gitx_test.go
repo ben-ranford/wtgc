@@ -259,6 +259,19 @@ func TestClientMethodsRejectInvalidInputsBeforeGitRuns(t *testing.T) {
 	}
 }
 
+func TestDefaultBranchAcceptsAgreeingRemoteHeads(t *testing.T) {
+	t.Parallel()
+	client := New(fakeGitBinary(t, map[string]string{
+		"remote": "origin\nupstream\n",
+		"symbolic-ref --quiet --short refs/remotes/origin/HEAD":   "origin/main\n",
+		"symbolic-ref --quiet --short refs/remotes/upstream/HEAD": "upstream/main\n",
+	}))
+	branch, err := client.DefaultBranch(context.Background(), model.Repository{PrimaryPath: t.TempDir(), CommonDir: "/repo/.git"})
+	if err != nil || branch != "main" {
+		t.Fatalf("DefaultBranch = %q, %v; want main, nil", branch, err)
+	}
+}
+
 func TestDefaultBranchReportsDisagreeingRemoteHeads(t *testing.T) {
 	t.Parallel()
 	client := New(fakeGitBinary(t, map[string]string{
@@ -606,6 +619,15 @@ func TestPathWithinUsesComponentBoundaries(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "app")
 	if !pathWithin(parent, parent) || !pathWithin(parent, filepath.Join(parent, "child")) || pathWithin(parent, parent+"le") {
 		t.Fatalf("component boundary matching failed for %q", parent)
+	}
+}
+
+func TestPathWithinCaseFoldedComponents(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "App")
+	if !pathWithinCaseSensitive(parent, parent, false) ||
+		!pathWithinCaseSensitive(parent, filepath.Join(filepath.Dir(parent), "app", "child"), false) ||
+		pathWithinCaseSensitive(parent, filepath.Join(filepath.Dir(parent), "APPLE"), false) {
+		t.Fatalf("case-insensitive component boundary matching failed for %q", parent)
 	}
 }
 

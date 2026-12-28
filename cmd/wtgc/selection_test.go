@@ -516,75 +516,7 @@ func TestPickRunsWithTerminalStreams(t *testing.T) {
 func TestCleanSelectedCLIRealGit(t *testing.T) {
 	for _, mode := range []string{"dry", "yes", "interactive", "decline", "EOF", "invalid"} {
 		t.Run(mode, func(t *testing.T) {
-			repo := testgit.NewRepository(t)
-			a, b := repo.CreateMergedWorktree(t, "a"), repo.CreateMergedWorktree(t, "b")
-			other := repo.CreateMergedWorktree(t, "unselected")
-			args := []string{"clean", "--json", "--select", a, "--select", b}
-			answer := "yes\n"
-			switch mode {
-			case "yes":
-				args = append(args, "--yes")
-			case "interactive", "decline", "EOF":
-				args = append(args, "--interactive")
-			case "invalid":
-				args = append(args, "--yes", "--select", a)
-			}
-			if mode == "decline" {
-				answer = "no\n"
-			}
-			if mode == "EOF" {
-				answer = "yes"
-			}
-			args = append(args, repo.Root)
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), args, processIO{stdin: strings.NewReader(answer), stdout: &stdout, stderr: &stderr}, mainCommandDependencies(gitx.New("git"), func() (string, error) { return repo.Path, nil }))
-			wantCode := 0
-			if mode == "invalid" {
-				wantCode = 1
-			}
-			if code != wantCode {
-				t.Fatalf("code=%d stderr=%s", code, &stderr)
-			}
-			var inv model.Inventory
-			if err := json.Unmarshal(stdout.Bytes(), &inv); err != nil {
-				t.Fatal(err)
-			}
-			wantRemoved := 0
-			if mode == "yes" || mode == "interactive" {
-				wantRemoved = 2
-			}
-			if inv.SchemaVersion != "1.1.0" || inv.Summary.Removed != wantRemoved {
-				t.Fatalf("inventory=%+v", inv)
-			}
-			for _, path := range []string{a, b} {
-				_, err := os.Stat(path)
-				if wantRemoved > 0 && !os.IsNotExist(err) || wantRemoved == 0 && err != nil {
-					t.Fatalf("path %s: %v", path, err)
-				}
-			}
-			if _, err := os.Stat(other); err != nil {
-				t.Fatal(err)
-			}
-			if mode == "interactive" || mode == "decline" || mode == "EOF" {
-				if strings.Count(stderr.String(), "[y/N]") != 1 || !strings.Contains(stderr.String(), "2 worktrees") {
-					t.Fatalf("prompt=%q", stderr.String())
-				}
-				canonicalA, err := filepath.EvalSymlinks(repo.Worktrees)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var selectedBytes int64
-				for _, item := range inv.Worktrees {
-					if filepath.Clean(item.Path) == filepath.Join(canonicalA, "a") || filepath.Clean(item.Path) == filepath.Join(canonicalA, "b") {
-						selectedBytes += item.DiskBytes
-					}
-				}
-				if !strings.Contains(stderr.String(), fmt.Sprintf("%d reclaimable bytes", selectedBytes)) {
-					t.Fatalf("wrong bytes preview=%s", &stderr)
-				}
-			} else if strings.Contains(stderr.String(), "[y/N]") {
-				t.Fatal("unexpected confirmation")
-			}
+			checkCleanSelectedCLI(t, mode)
 		})
 	}
 }
@@ -594,49 +526,7 @@ func TestSelectionConfirmerInterruptsReadWithoutLeaking(t *testing.T) {
 	for _, mode := range []string{"before read", "during read", "close failure"} {
 		canceledBeforeRead := mode == "before read"
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			reader, writer := io.Pipe()
-			defer writer.Close()
-			input := &confirmationPipe{PipeReader: reader, started: make(chan struct{})}
-			if mode == "close failure" {
-				input.closeErr = errors.New("input close failed")
-			}
-			var output bytes.Buffer
-			done := make(chan bool, 1)
-			t.Cleanup(func() { reader.Close() })
-			if canceledBeforeRead {
-				cancel()
-			}
-			go func() { done <- selectionConfirmer(ctx, input, &output, false)(app.SelectionPreview{Count: 1}) }()
-			if !canceledBeforeRead {
-				select {
-				case <-input.started:
-				case <-time.After(time.Second):
-					t.Fatal("read did not start")
-				}
-				cancel()
-			}
-			select {
-			case accepted := <-done:
-				if accepted {
-					t.Fatal("canceled prompt authorized removal")
-				}
-			case <-time.After(time.Second):
-				reader.Close()
-				<-done
-				t.Fatal("cancellation left confirmation blocked")
-			}
-			if mode == "close failure" && !strings.Contains(output.String(), "input close failed") {
-				t.Fatalf("lost close failure: %s", &output)
-			}
-			wantCloses := int32(1)
-			if canceledBeforeRead {
-				wantCloses = 0
-			}
-			if got := input.closes.Load(); got != wantCloses {
-				t.Fatalf("Close calls=%d, want %d", got, wantCloses)
-			}
+			checkSelectionConfirmerCancellation(t, mode, canceledBeforeRead)
 		})
 	}
 }
@@ -766,6 +656,96 @@ func TestReviewAdvisorySelectionAndStrictCleanRemainSeparate(t *testing.T) {
 	if doc.ReviewSchemaVersion != "1.0.0" || doc.Inventory.SchemaVersion != "1.1.0" || !doc.Inventory.DryRun || len(doc.Inventory.Errors) != 0 || doc.Inventory.Summary.Removed != 0 || doc.View.Totals.Selected.Count != 1 {
 		t.Fatalf("review=%+v", doc)
 	}
+	assertUnsafeAdvisorySelection(t, doc, repo, registrations)
+	for _, target := range []string{dirty, safe} {
+		stdout.Reset()
+		stderr.Reset()
+		code := run(context.Background(), []string{"clean", "--json", "--yes", "--select", target, repo.Root}, streams, deps)
+		var inv model.Inventory
+		if err := json.Unmarshal(stdout.Bytes(), &inv); err != nil {
+			t.Fatal(err)
+		}
+		assertStrictSelectionOutcome(t, repo, target == dirty, registrations, code, inv)
+	}
+	if _, err := os.Stat(safe); !os.IsNotExist(err) {
+		t.Fatalf("safe checkout survived cleanup: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dirty, "untracked.txt"))
+	if err != nil || string(data) != "keep this data\n" || !repo.BranchExists(t, "dirty") {
+		t.Fatalf("dirty checkout mutated: data=%q err=%v", data, err)
+	}
+}
+
+func assertSelectedCLIPrompt(t *testing.T, mode string, repo *testgit.Repository, inv model.Inventory, stderr *bytes.Buffer) {
+	t.Helper()
+	if mode != "interactive" && mode != "decline" && mode != "EOF" {
+		if strings.Contains(stderr.String(), "[y/N]") {
+			t.Fatal("unexpected confirmation")
+		}
+		return
+	}
+	if strings.Count(stderr.String(), "[y/N]") != 1 || !strings.Contains(stderr.String(), "2 worktrees") {
+		t.Fatalf("prompt=%q", stderr.String())
+	}
+	canonicalA, err := filepath.EvalSymlinks(repo.Worktrees)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selectedBytes int64
+	for _, item := range inv.Worktrees {
+		if filepath.Clean(item.Path) == filepath.Join(canonicalA, "a") || filepath.Clean(item.Path) == filepath.Join(canonicalA, "b") {
+			selectedBytes += item.DiskBytes
+		}
+	}
+	if !strings.Contains(stderr.String(), fmt.Sprintf("%d reclaimable bytes", selectedBytes)) {
+		t.Fatalf("wrong bytes preview=%s", stderr)
+	}
+}
+
+func assertSelectedCLIPaths(t *testing.T, mode string, inv model.Inventory, a, b, other string) {
+	t.Helper()
+	wantRemoved := 0
+	if mode == "yes" || mode == "interactive" {
+		wantRemoved = 2
+	}
+	if inv.SchemaVersion != "1.1.0" || inv.Summary.Removed != wantRemoved {
+		t.Fatalf("inventory=%+v", inv)
+	}
+	for _, path := range []string{a, b} {
+		_, err := os.Stat(path)
+		if wantRemoved > 0 && !os.IsNotExist(err) || wantRemoved == 0 && err != nil {
+			t.Fatalf("path %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func awaitCanceledConfirmation(t *testing.T, canceledBeforeRead bool, cancel context.CancelFunc, input *confirmationPipe, reader *io.PipeReader, done <-chan bool) {
+	t.Helper()
+	if !canceledBeforeRead {
+		select {
+		case <-input.started:
+		case <-time.After(time.Second):
+			t.Fatal("read did not start")
+		}
+		cancel()
+	}
+	select {
+	case accepted := <-done:
+		if accepted {
+			t.Fatal("canceled prompt authorized removal")
+		}
+	case <-time.After(time.Second):
+		reader.Close()
+		<-done
+		t.Fatal("cancellation left confirmation blocked")
+	}
+}
+
+func assertUnsafeAdvisorySelection(t *testing.T, doc review.Document, repo *testgit.Repository, registrations string) {
+	t.Helper()
 	selectedDirty := false
 	for _, group := range doc.View.Groups {
 		for _, row := range group.Worktrees {
@@ -777,27 +757,84 @@ func TestReviewAdvisorySelectionAndStrictCleanRemainSeparate(t *testing.T) {
 	if !selectedDirty || repo.RegisteredWorktrees(t) != registrations {
 		t.Fatal("advisory unsafe row lost or review mutated registrations")
 	}
-	for _, target := range []string{dirty, safe} {
-		stdout.Reset()
-		stderr.Reset()
-		code := run(context.Background(), []string{"clean", "--json", "--yes", "--select", target, repo.Root}, streams, deps)
-		var inv model.Inventory
-		if err := json.Unmarshal(stdout.Bytes(), &inv); err != nil {
-			t.Fatal(err)
+}
+
+func assertStrictSelectionOutcome(t *testing.T, repo *testgit.Repository, dirty bool, registrations string, code int, inv model.Inventory) {
+	t.Helper()
+	if dirty {
+		if code != 1 || inv.Summary.Removed != 0 || repo.RegisteredWorktrees(t) != registrations {
+			t.Fatalf("unsafe clean did not fail closed: code=%d inv=%+v", code, inv)
 		}
-		if target == dirty {
-			if code != 1 || inv.Summary.Removed != 0 || repo.RegisteredWorktrees(t) != registrations {
-				t.Fatalf("unsafe clean did not fail closed: code=%d inv=%+v", code, inv)
-			}
-		} else if code != 0 || inv.Summary.Removed != 1 {
-			t.Fatalf("usual selected clean failed: code=%d inv=%+v", code, inv)
-		}
+	} else if code != 0 || inv.Summary.Removed != 1 {
+		t.Fatalf("usual selected clean failed: code=%d inv=%+v", code, inv)
 	}
-	if _, err := os.Stat(safe); !os.IsNotExist(err) {
-		t.Fatalf("safe checkout survived cleanup: %v", err)
+}
+
+func checkCleanSelectedCLI(t *testing.T, mode string) {
+	t.Helper()
+	repo := testgit.NewRepository(t)
+	a, b := repo.CreateMergedWorktree(t, "a"), repo.CreateMergedWorktree(t, "b")
+	other := repo.CreateMergedWorktree(t, "unselected")
+	args := []string{"clean", "--json", "--select", a, "--select", b}
+	answer := "yes\n"
+	switch mode {
+	case "yes":
+		args = append(args, "--yes")
+	case "interactive", "decline", "EOF":
+		args = append(args, "--interactive")
+	case "invalid":
+		args = append(args, "--yes", "--select", a)
 	}
-	data, err := os.ReadFile(filepath.Join(dirty, "untracked.txt"))
-	if err != nil || string(data) != "keep this data\n" || !repo.BranchExists(t, "dirty") {
-		t.Fatalf("dirty checkout mutated: data=%q err=%v", data, err)
+	if mode == "decline" {
+		answer = "no\n"
+	}
+	if mode == "EOF" {
+		answer = "yes"
+	}
+	args = append(args, repo.Root)
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), args, processIO{stdin: strings.NewReader(answer), stdout: &stdout, stderr: &stderr}, mainCommandDependencies(gitx.New("git"), func() (string, error) { return repo.Path, nil }))
+	wantCode := 0
+	if mode == "invalid" {
+		wantCode = 1
+	}
+	if code != wantCode {
+		t.Fatalf("code=%d stderr=%s", code, &stderr)
+	}
+	var inv model.Inventory
+	if err := json.Unmarshal(stdout.Bytes(), &inv); err != nil {
+		t.Fatal(err)
+	}
+	assertSelectedCLIPaths(t, mode, inv, a, b, other)
+	assertSelectedCLIPrompt(t, mode, repo, inv, &stderr)
+}
+
+func checkSelectionConfirmerCancellation(t *testing.T, mode string, canceledBeforeRead bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	input := &confirmationPipe{PipeReader: reader, started: make(chan struct{})}
+	if mode == "close failure" {
+		input.closeErr = errors.New("input close failed")
+	}
+	var output bytes.Buffer
+	done := make(chan bool, 1)
+	t.Cleanup(func() { reader.Close() })
+	if canceledBeforeRead {
+		cancel()
+	}
+	go func() { done <- selectionConfirmer(ctx, input, &output, false)(app.SelectionPreview{Count: 1}) }()
+	awaitCanceledConfirmation(t, canceledBeforeRead, cancel, input, reader, done)
+	if mode == "close failure" && !strings.Contains(output.String(), "input close failed") {
+		t.Fatalf("lost close failure: %s", &output)
+	}
+	wantCloses := int32(1)
+	if canceledBeforeRead {
+		wantCloses = 0
+	}
+	if got := input.closes.Load(); got != wantCloses {
+		t.Fatalf("Close calls=%d, want %d", got, wantCloses)
 	}
 }

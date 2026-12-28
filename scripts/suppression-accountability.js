@@ -82,11 +82,14 @@ async function trackSuppressions(github, context) {
   const files = await github.paginate(github.rest.pulls.listFiles, { owner: context.repo.owner, repo: context.repo.repo, pull_number: pr.number, per_page: 100 });
   const content = await github.rest.repos.getContent({ owner: context.repo.owner, repo: context.repo.repo, path: '.ci/static-suppressions.json', ref: pr.head.sha });
   const manifest = parseManifest(content);
-  for (const location of suppressionLocations(files)) {
+  // Process locations in discovery order and stop on the first missing entry
+  // or tracking failure. Writes for a shared issue must remain sequential.
+  await [...suppressionLocations(files)].reduce(async (previous, location) => {
+    await previous;
     const entry = manifest.get(location);
     if (!entry) throw new Error(`missing accountability manifest entry for ${location}`);
-    await trackLocation(github, context, location, entry);
-  }
+    return trackLocation(github, context, location, entry);
+  }, Promise.resolve());
 }
 
 module.exports = { trackSuppressions };

@@ -294,37 +294,14 @@ func selectionConfirmer(ctx context.Context, input io.Reader, output io.Writer, 
 			return false
 		}
 		if release != nil {
-			defer func() {
-				if err := release(); err != nil {
-					fmt.Fprintf(output, "restore selected confirmation input: %v\n", err)
-					accepted = false
-				}
-			}()
+			defer finishSelectionConfirmation(output, "restore selected confirmation input", release, &accepted)
 		}
-		// Close the command-owned stream on cancellation instead of abandoning a
-		// blocked reader goroutine. In-memory readers finish synchronously.
+		// Close the command-owned stream on cancellation instead of abandoning a blocked reader.
 		if closer, ok := input.(io.Closer); ok {
-			finished := make(chan error, 1)
-			stop := context.AfterFunc(ctx, func() { finished <- closer.Close() })
-			defer func() {
-				if !stop() {
-					if err := <-finished; err != nil {
-						fmt.Fprintf(output, "interrupt selected confirmation: %v\n", err)
-						accepted = false
-					}
-				}
-			}()
+			finish := interruptSelectionConfirmation(ctx, closer)
+			defer finishSelectionConfirmation(output, "interrupt selected confirmation", finish, &accepted)
 		}
-		var text strings.Builder
-		fmt.Fprintf(&text, "Selected cleanup: %d worktrees, %d reclaimable bytes\n", preview.Count, preview.ReclaimableBytes)
-		for _, path := range preview.Paths {
-			fmt.Fprintf(&text, "  %s\n", report.SafeHumanText(path))
-		}
-		if deleteBranch {
-			fmt.Fprintln(&text, "Local branches will be deleted only when separately proven safe; provider squash branches remain retained.")
-		}
-		fmt.Fprint(&text, "Remove this entire selected set? [y/N] ")
-		if n, err := io.WriteString(output, text.String()); err != nil || n != text.Len() {
+		if !writeSelectionConfirmation(output, preview, deleteBranch) {
 			return false
 		}
 		answer, err := bufio.NewReader(input).ReadString('\n')
@@ -335,4 +312,38 @@ func selectionConfirmer(ctx context.Context, input io.Reader, output io.Writer, 
 		answer = strings.ToLower(strings.TrimSpace(answer))
 		return answer == "y" || answer == "yes"
 	}
+}
+
+func interruptSelectionConfirmation(ctx context.Context, closer io.Closer) func() error {
+	finished := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() { finished <- closer.Close() })
+	return func() error {
+		if !stop() {
+			return <-finished
+		}
+		return nil
+	}
+}
+
+func finishSelectionConfirmation(output io.Writer, operation string, finish func() error, accepted *bool) {
+	if err := finish(); err != nil {
+		fmt.Fprintf(output, "%s: %v\n", operation, err)
+		*accepted = false
+	}
+}
+
+func writeSelectionConfirmation(output io.Writer, preview app.SelectionPreview, deleteBranch bool) bool {
+	var text strings.Builder
+	fmt.Fprintf(&text, "Selected cleanup: %d worktrees, %d reclaimable bytes\n", preview.Count, preview.ReclaimableBytes)
+	for _, path := range preview.Paths {
+		fmt.Fprintf(&text, "  %s\n", report.SafeHumanText(path))
+	}
+	if deleteBranch {
+		fmt.Fprintln(&text, "Local branches will be deleted only when separately proven safe; provider squash branches remain retained.")
+	}
+	fmt.Fprint(&text, "Remove this entire selected set? [y/N] ")
+	if n, err := io.WriteString(output, text.String()); err != nil || n != text.Len() {
+		return false
+	}
+	return true
 }
