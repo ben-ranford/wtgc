@@ -774,7 +774,7 @@ func requireGit(t *testing.T) {
 	}
 }
 
-func run(t *testing.T, dir string, name string, args ...string) {
+func run(t *testing.T, dir, name string, args ...string) {
 	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
@@ -783,7 +783,7 @@ func run(t *testing.T, dir string, name string, args ...string) {
 	}
 }
 
-func runOutput(t *testing.T, dir string, name string, args ...string) []byte {
+func runOutput(t *testing.T, dir, name string, args ...string) []byte {
 	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
