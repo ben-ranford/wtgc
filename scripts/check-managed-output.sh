@@ -51,6 +51,11 @@ mkdir "$test_root/empty"
 for invalid in '' / . ./ ././ "$(pwd -P)" "$test_root/parent/./nested" "$test_root/parent//nested" "$test_root/parent/nested/"; do
   expect_failure "$helper" ensure "$invalid"
 done
+invalid="././$test_root/parent with spaces//nested"
+if diagnostic=$("$helper" ensure "$invalid" 2>&1); then
+  fail "expected failure: $helper ensure $invalid"
+fi
+printf '%s\n' "$diagnostic" | grep -F "$invalid" >/dev/null || fail "diagnostic lost original path: $diagnostic"
 [ ! -e "$test_root/parent" ] || fail "unsafe component created a parent directory"
 mkdir "$test_root/parent-target"
 ln -s parent-target "$test_root/parent-link"
