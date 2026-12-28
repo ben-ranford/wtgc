@@ -67,30 +67,7 @@ func TestReviewProjectsLargeRealRepositoryAndRetainsPartialScanErrors(t *testing
 	if canonicalPath(t, rows[0].Worktree.Path) != canonicalPath(t, largest) {
 		t.Fatalf("largest worktree = %q, want %q", rows[0].Worktree.Path, largest)
 	}
-	unequalSizes, equalSizeTie := false, false
-	for i, row := range rows {
-		if row.Worktree.Classification != model.SafeToRemove {
-			t.Fatalf("row %d classification = %q", i, row.Worktree.Classification)
-		}
-		if i == 0 {
-			continue
-		}
-		previous := rows[i-1].Worktree
-		if previous.DiskBytes < row.Worktree.DiskBytes {
-			t.Fatalf("size order = %d before %d, want descending", previous.DiskBytes, row.Worktree.DiskBytes)
-		}
-		if previous.DiskBytes != row.Worktree.DiskBytes {
-			unequalSizes = true
-			continue
-		}
-		equalSizeTie = true
-		if previous.Path > row.Worktree.Path {
-			t.Fatalf("equal-size path order = %q before %q, want ascending", previous.Path, row.Worktree.Path)
-		}
-	}
-	if !unequalSizes || !equalSizeTie {
-		t.Fatalf("fixture must contain unequal sizes and an equal-size tie: unequal=%t tie=%t", unequalSizes, equalSizeTie)
-	}
+	assertReviewRowsOrdered(t, rows)
 	if !hasSelectedPath(t, doc.View.Groups, selected) {
 		t.Fatalf("selected path %q was not retained in the projected view", selected)
 	}
@@ -362,4 +339,32 @@ func hasRegisteredWorktree(t *testing.T, repo *testgit.Repository, path string) 
 
 func threeDigits(value int) string {
 	return string([]byte{'0' + byte(value/100), '0' + byte(value/10%10), '0' + byte(value%10)})
+}
+
+func assertReviewRowsOrdered(t *testing.T, rows []review.Row) {
+	t.Helper()
+	unequalSizes, equalSizeTie := false, false
+	for i, row := range rows {
+		if row.Worktree.Classification != model.SafeToRemove {
+			t.Fatalf("row %d classification = %q", i, row.Worktree.Classification)
+		}
+		if i == 0 {
+			continue
+		}
+		previous := rows[i-1].Worktree
+		if previous.DiskBytes < row.Worktree.DiskBytes {
+			t.Fatalf("size order = %d before %d, want descending", previous.DiskBytes, row.Worktree.DiskBytes)
+		}
+		if previous.DiskBytes != row.Worktree.DiskBytes {
+			unequalSizes = true
+			continue
+		}
+		equalSizeTie = true
+		if previous.Path > row.Worktree.Path {
+			t.Fatalf("equal-size path order = %q before %q, want ascending", previous.Path, row.Worktree.Path)
+		}
+	}
+	if !unequalSizes || !equalSizeTie {
+		t.Fatalf("fixture must contain unequal sizes and an equal-size tie: unequal=%t tie=%t", unequalSizes, equalSizeTie)
+	}
 }

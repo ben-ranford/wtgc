@@ -1031,20 +1031,7 @@ func (a *App) summarize(inv *model.Inventory) {
 		finalizeAction(&inv.Worktrees[i])
 		item := inv.Worktrees[i]
 		inv.Summary.Scanned++
-		if item.Classification == model.SafeToRemove {
-			inv.Summary.Safe++
-			if item.Action != model.ActionKept {
-				inv.Summary.PotentialBytes += item.DiskBytes
-			}
-		}
-		if item.Removed {
-			inv.Summary.Removed++
-			if item.Prunable {
-				inv.Summary.Pruned++
-			}
-		} else if item.Classification != model.SafeToRemove {
-			inv.Summary.Skipped++
-		}
+		summarizeClassification(&inv.Summary, item)
 		inv.Summary.ReclaimedBytes += item.ReclaimedBytes
 		if item.WorktreeDetails != nil {
 			for _, warning := range item.CacheWarnings {
@@ -1054,6 +1041,23 @@ func (a *App) summarize(inv *model.Inventory) {
 		}
 	}
 	inv.Errors = uniqueStrings(inv.Errors)
+}
+
+func summarizeClassification(summary *model.Summary, item model.Worktree) {
+	if item.Classification == model.SafeToRemove {
+		summary.Safe++
+		if item.Action != model.ActionKept {
+			summary.PotentialBytes += item.DiskBytes
+		}
+	}
+	if item.Removed {
+		summary.Removed++
+		if item.Prunable {
+			summary.Pruned++
+		}
+	} else if item.Classification != model.SafeToRemove {
+		summary.Skipped++
+	}
 }
 
 func finalizeAction(item *model.Worktree) {

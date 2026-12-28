@@ -27,34 +27,8 @@ func TestSelectionInputRestoresOriginalMode(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	for _, nonblocking := range []bool{false, true} {
 		for _, canceled := range []bool{false, true} {
-			reader, writer := pipeWithMode(t, nonblocking)
-			before := selectionInputFlags(t, reader)
-			ctx, cancel := context.WithCancel(context.Background())
-			var output bytes.Buffer
-			sink := io.Writer(&output)
-			if canceled {
-				sink = confirmationWriteFunc(func(p []byte) (int, error) {
-					if bytes.Contains(p, []byte("[y/N]")) {
-						cancel()
-					}
-					return output.Write(p)
-				})
-			} else if _, err := writer.Write([]byte("yes\n")); err != nil {
-				t.Fatal(err)
-			}
-			accepted := selectionConfirmer(ctx, reader, sink, false)(app.SelectionPreview{Count: 1})
-			cancel()
-			if accepted == canceled {
-				t.Fatalf("nonblocking=%t canceled=%t accepted=%t output=%s", nonblocking, canceled, accepted, &output)
-			}
-			if got := selectionInputFlags(t, reader); got != before {
-				t.Fatalf("input flags changed: %d -> %d", before, got)
-			}
-			if _, err := writer.Write([]byte("still open\n")); err != nil {
-				t.Fatalf("closed original input: %v", err)
-			}
-			reader.Close()
-			writer.Close()
+			checkRestoredSelectionInput(t, nonblocking, canceled)
+
 		}
 	}
 }
@@ -638,4 +612,36 @@ func TestSelectionInputCapabilityRegularAndClosed(t *testing.T) {
 	if got := selectionInputFlags(t, null); got != before {
 		t.Fatalf("rejected input flags changed: %d -> %d", before, got)
 	}
+}
+
+func checkRestoredSelectionInput(t *testing.T, nonblocking, canceled bool) {
+	t.Helper()
+	reader, writer := pipeWithMode(t, nonblocking)
+	before := selectionInputFlags(t, reader)
+	ctx, cancel := context.WithCancel(context.Background())
+	var output bytes.Buffer
+	sink := io.Writer(&output)
+	if canceled {
+		sink = confirmationWriteFunc(func(p []byte) (int, error) {
+			if bytes.Contains(p, []byte("[y/N]")) {
+				cancel()
+			}
+			return output.Write(p)
+		})
+	} else if _, err := writer.Write([]byte("yes\n")); err != nil {
+		t.Fatal(err)
+	}
+	accepted := selectionConfirmer(ctx, reader, sink, false)(app.SelectionPreview{Count: 1})
+	cancel()
+	if accepted == canceled {
+		t.Fatalf("nonblocking=%t canceled=%t accepted=%t output=%s", nonblocking, canceled, accepted, &output)
+	}
+	if got := selectionInputFlags(t, reader); got != before {
+		t.Fatalf("input flags changed: %d -> %d", before, got)
+	}
+	if _, err := writer.Write([]byte("still open\n")); err != nil {
+		t.Fatalf("closed original input: %v", err)
+	}
+	reader.Close()
+	writer.Close()
 }

@@ -13,7 +13,7 @@ QUALITY_ARTIFACT_DIR ?= .artifacts/ci-gates
 COVERAGE_FILE ?= $(QUALITY_ARTIFACT_DIR)/coverage.out
 COVERAGE_TOTAL_FILE ?= $(QUALITY_ARTIFACT_DIR)/coverage-total.txt
 GO ?= go
-GO_TOOLCHAIN ?= go1.26.6
+GO_TOOLCHAIN ?= go1.26.12
 GO_CMD := GOTOOLCHAIN=$(GO_TOOLCHAIN) $(GO)
 GOLANGCI_LINT_VERSION ?= v2.9.0
 GOSTYLE_VERSION ?= v0.25.3
@@ -215,8 +215,8 @@ toolchain-check:
 		echo "Unable to parse Go version: $$version"; \
 		exit 1; \
 	fi; \
-	if [ "$$major" -lt 1 ] || { [ "$$major" -eq 1 ] && { [ "$$minor" -lt 26 ] || { [ "$$minor" -eq 26 ] && [ "$$patch" -lt 6 ]; }; }; }; then \
-		echo "Go 1.26.6 or newer is required (found $$version)."; \
+	if [ "$$major" -lt 1 ] || { [ "$$major" -eq 1 ] && { [ "$$minor" -lt 26 ] || { [ "$$minor" -eq 26 ] && [ "$$patch" -lt 12 ]; }; }; }; then \
+		echo "Go 1.26.12 or newer is required (found $$version)."; \
 		exit 1; \
 	fi
 

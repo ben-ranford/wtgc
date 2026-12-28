@@ -188,7 +188,8 @@ jobs:
       - name: Publish GitHub release with GitHub CLI
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sh ./scripts/publish-release-assets.sh "${{ inputs.tag_name }}" dist/release
+          RELEASE_TAG: ${{ inputs.tag_name }}
+        run: sh ./scripts/publish-release-assets.sh "$RELEASE_TAG" dist/release
 
   homebrew-tap-token-gate:
     needs: publish

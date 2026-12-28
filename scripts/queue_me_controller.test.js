@@ -433,6 +433,25 @@ test('a rebase conflict pauses that pull request and advances the next queued pu
   assert.match(commentsFor(harness, 20), /GitHub squash-merged it/);
 });
 
+test('a non-conflict rebase failure stops before the next queued pull request', async () => {
+  const leader = makePull(10);
+  const next = makePull(20);
+  const harness = makeHarness({
+    pulls: [leader, next],
+    comparisonStatus: 'behind',
+    rebaseErrors: { PR_10: new Error('temporary API failure') },
+    initialStates: { 20: { mergeStateStatus: 'CLEAN' } },
+  });
+
+  await assert.rejects(runController(harness.args), /temporary API failure/);
+
+  assert.deepEqual(harness.calls.rebased, []);
+  assert.deepEqual(harness.calls.armed, []);
+  assert.deepEqual(harness.calls.merged, []);
+  assert.match(commentsFor(harness, 10), /could not rebase/);
+  assert.equal(harness.calls.comments.some((comment) => comment.number === 20), false);
+});
+
 test('controller pauses when the default branch moves before auto-merge is armed', async () => {
   const harness = makeHarness({
     pulls: [makePull(10)],

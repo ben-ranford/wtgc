@@ -174,15 +174,8 @@ func TestSelectedRealGitRetainsSharedBranch(t *testing.T) {
 			if selectedItemByPath(t, inv, other).Action != model.ActionKept || inv.Summary.Removed != 1 {
 				t.Fatalf("inv=%+v", inv)
 			}
-			if _, err := os.Stat(selected); !os.IsNotExist(err) {
-				t.Fatalf("selected path survives: %v", err)
-			}
-			if got := testgit.Run(t, other, "rev-parse", "HEAD"); got != head {
-				t.Fatalf("unselected HEAD changed: %q -> %q", head, got)
-			}
-			if got := testgit.Run(t, other, "status", "--porcelain"); got != status {
-				t.Fatalf("unselected status changed: %q -> %q", status, got)
-			}
+			assertSharedCheckoutPreserved(t, selected, other, head, status)
+
 		})
 	}
 }
@@ -203,25 +196,43 @@ func TestSelectedRealGitRemovesBothSharedCheckouts(t *testing.T) {
 			if err != nil || len(inv.Errors) != 0 || inv.Summary.Removed != 2 || inv.Summary.Pruned != 0 {
 				t.Fatalf("err=%v inv=%+v", err, inv)
 			}
-			deleted := 0
-			for _, path := range paths {
-				item := selectedItemByPath(t, inv, path)
-				if !item.Removed || item.Error != "" {
-					t.Fatalf("contradictory result: %+v", item)
-				}
-				if item.BranchDeleted {
-					deleted++
-				}
-				if _, err := os.Stat(path); !os.IsNotExist(err) {
-					t.Fatalf("selected survives: %v", err)
-				}
-			}
-			if deleted != 1 || repo.BranchExists(t, "shared") {
-				t.Fatalf("branch deleted actions=%d", deleted)
-			}
+			assertSharedBranchRemoved(t, repo, inv, paths)
 			if selectedItemByPath(t, inv, other).Action != model.ActionKept || !repo.BranchExists(t, "unselected") {
 				t.Fatal("changed unselected worktree/branch")
 			}
 		})
+	}
+}
+
+func assertSharedCheckoutPreserved(t *testing.T, selected, other, head, status string) {
+	t.Helper()
+	if _, err := os.Stat(selected); !os.IsNotExist(err) {
+		t.Fatalf("selected path survives: %v", err)
+	}
+	if got := testgit.Run(t, other, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("unselected HEAD changed: %q -> %q", head, got)
+	}
+	if got := testgit.Run(t, other, "status", "--porcelain"); got != status {
+		t.Fatalf("unselected status changed: %q -> %q", status, got)
+	}
+}
+
+func assertSharedBranchRemoved(t *testing.T, repo *testgit.Repository, inv model.Inventory, paths []string) {
+	t.Helper()
+	deleted := 0
+	for _, path := range paths {
+		item := selectedItemByPath(t, inv, path)
+		if !item.Removed || item.Error != "" {
+			t.Fatalf("contradictory result: %+v", item)
+		}
+		if item.BranchDeleted {
+			deleted++
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("selected survives: %v", err)
+		}
+	}
+	if deleted != 1 || repo.BranchExists(t, "shared") {
+		t.Fatalf("branch deleted actions=%d", deleted)
 	}
 }

@@ -28,7 +28,11 @@ const commitSuffix = "^{commit}"
 const defaultBranchLabel = "default branch"
 
 func pathWithin(parent, candidate string) bool {
-	if runtime.GOOS == "windows" {
+	return pathWithinCaseSensitive(parent, candidate, runtime.GOOS != "windows")
+}
+
+func pathWithinCaseSensitive(parent, candidate string, caseSensitive bool) bool {
+	if !caseSensitive {
 		parent, candidate = strings.ToLower(parent), strings.ToLower(candidate)
 	}
 	if parent == candidate {
@@ -500,6 +504,7 @@ func (c *Client) DefaultBranch(ctx context.Context, repo model.Repository) (stri
 		return "", errors.New("detect default branch: repository has no remotes")
 	}
 	resolved := make(map[string]struct{})
+	var resolvedBranch string
 	var errs []error
 	for _, remote := range remotes {
 		ref := remoteTrackingRefPrefix + remote + "/HEAD"
@@ -514,7 +519,8 @@ func (c *Client) DefaultBranch(ctx context.Context, repo model.Repository) (stri
 			errs = append(errs, fmt.Errorf("remote HEAD %s returned unexpected ref %q", ref, branch))
 			continue
 		}
-		resolved[strings.TrimPrefix(branch, prefix)] = struct{}{}
+		resolvedBranch = strings.TrimPrefix(branch, prefix)
+		resolved[resolvedBranch] = struct{}{}
 	}
 	if len(resolved) > 1 {
 		branches := make([]string, 0, len(resolved))
@@ -530,12 +536,8 @@ func (c *Client) DefaultBranch(ctx context.Context, repo model.Repository) (stri
 	if len(errs) > 0 {
 		return "", fmt.Errorf("detect default branch: every remote must have a valid local remote HEAD: %w", errors.Join(errs...))
 	}
-	if len(resolved) == 1 {
-		for branch := range resolved {
-			return branch, nil
-		}
-	}
-	return "", errors.New("detect default branch: no local remote HEAD is configured")
+	// Only one distinct, nonempty branch remains after the checks above.
+	return resolvedBranch, nil
 }
 
 // IsClean reports whether path has no tracked or untracked changes.
