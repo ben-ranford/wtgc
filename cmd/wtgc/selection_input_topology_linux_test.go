@@ -120,7 +120,7 @@ func unlockTerminalPTY(file *os.File) error {
 	return terminalIOCTL(file, terminalUnlockPTY, reflect.ValueOf(&locked).Pointer())
 }
 
-func terminalIOCTL(file *os.File, operation uintptr, value uintptr) error {
+func terminalIOCTL(file *os.File, operation, value uintptr) error {
 	raw, err := file.SyscallConn()
 	if err != nil {
 		return err

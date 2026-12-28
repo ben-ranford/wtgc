@@ -35,6 +35,43 @@ printf 'old\n' > "$test_root/managed/old.txt"
 "$helper" remove "$test_root/managed"
 [ ! -e "$test_root/managed" ] || fail "managed remove left directory behind"
 
+# Accepted spellings preserve spaces and resolve beneath the physical repository root.
+normalized="$test_root/parent with spaces/nested"
+"$helper" ensure "././$normalized"
+[ -f "$normalized/.wtgc-managed-output" ] || fail "normalized relative target lost ownership marker"
+printf 'old\n' > "$normalized/old.txt"
+"$helper" reset "$(pwd -P)/$normalized"
+[ -f "$normalized/.wtgc-managed-output" ] || fail "absolute reset lost ownership marker"
+[ ! -e "$normalized/old.txt" ] || fail "absolute reset preserved stale file"
+"$helper" remove "$normalized"
+[ ! -e "$normalized" ] || fail "absolute target did not address the same directory"
+mkdir "$test_root/empty"
+"$helper" remove "$test_root/empty"
+"$helper" remove "$test_root/missing"
+[ ! -e "$test_root/empty" ] || fail "empty unmarked directory was not removed"
+[ ! -e "$test_root/missing" ] || fail "remove of missing directory created target"
+
+for invalid in '' / . ./ ././ "$(pwd -P)" "$test_root/parent/./nested" "$test_root/parent//nested" "$test_root/parent/nested/"; do
+  expect_failure "$helper" ensure "$invalid"
+done
+invalid="././$test_root/parent with spaces//nested"
+if diagnostic=$("$helper" ensure "$invalid" 2>&1); then
+  fail "expected failure: $helper ensure $invalid"
+fi
+printf '%s\n' "$diagnostic" | grep -F "$invalid" >/dev/null || fail "diagnostic lost original path: $diagnostic"
+[ ! -e "$test_root/parent" ] || fail "unsafe component created a parent directory"
+mkdir "$test_root/parent-target"
+ln -s parent-target "$test_root/parent-link"
+expect_failure "$helper" ensure "$test_root/parent-link/child"
+[ ! -e "$test_root/parent-target/child" ] || fail "symlink parent was followed"
+printf 'file\n' > "$test_root/file-parent"
+expect_failure "$helper" ensure "$test_root/file-parent/child"
+[ -f "$test_root/file-parent" ] || fail "non-directory parent changed"
+ln -s unavailable "$test_root/dangling"
+expect_failure "$helper" ensure "$test_root/dangling"
+expect_failure "$helper" remove "$test_root/dangling"
+[ -L "$test_root/dangling" ] || fail "dangling symlink was removed"
+
 mkdir -p "$test_root/foreign"
 printf '%s' "$keep_content" > "$test_root/foreign/keep.txt"
 expect_failure "$helper" reset "$test_root/foreign"
