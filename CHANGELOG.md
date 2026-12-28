@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.1](https://github.com/ben-ranford/wtgc/compare/wtgc-v1.2.0...wtgc-v1.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **quality:** clarify managed output validation ([#154](https://github.com/ben-ranford/wtgc/issues/154)) ([726c22e](https://github.com/ben-ranford/wtgc/commit/726c22ec6d126d5efbce5f7aa5e611cd4ca1fb77))
+* **quality:** resolve SonarQube findings and update Go toolchain ([#151](https://github.com/ben-ranford/wtgc/issues/151)) ([dadd1f4](https://github.com/ben-ranford/wtgc/commit/dadd1f436f77760cc6ec09fdc9ba5c3e118955b3))
+
 ## [1.2.0](https://github.com/ben-ranford/wtgc/compare/wtgc-v1.1.0...wtgc-v1.2.0) (2026-09-11)
 
 
